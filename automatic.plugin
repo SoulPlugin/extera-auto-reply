@@ -1,0 +1,137 @@
+from base_plugin import BasePlugin, HookResult
+from ui.settings import Header, Input, Switch, Divider, Text
+from ui.bulletin import BulletinHelper
+from android_utils import log
+from client_utils import send_message
+import random
+import threading
+import time
+
+__id__ = "auto_reply"
+__name__ = "Auto Reply"
+__description__ = "Автоматический ответ на сообщения"
+__version__ = "1.0"
+__author__ = "@souItag"
+__icon__ = "soultag222/0"
+__min_version__ = "11.12.0"
+
+class AutoReplyPlugin(BasePlugin):
+    
+    def create_settings(self):
+        setting = [
+            Header(text='📨 Настройки автоответчика'),
+            
+            Switch(key='enabled', text='Включить автоответчик', default=False),
+            
+            Header(text='Текст ответа'),
+            Input(key='reply_text', text='Текст ответа', default='Я сейчас занят, отвечу позже!'),
+            Switch(key='random_reply', text='Случайный ответ из нескольких', default=False),
+            Input(key='reply_list', text='Список ответов (через /)', default='Занят/Перезвоню позже/Напишу позже'),
+            
+            Header(text='Условия'),
+            Switch(key='reply_to_all', text='Отвечать всем', default=False),
+            Switch(key='only_private', text='Только в личных чатах', default=True),
+            Switch(key='reply_once', text='Отвечать только раз', default=False),
+            
+            Header(text='Дополнительно'),
+            Switch(key='delay_enabled', text='Задержка перед ответом', default=False),
+            Input(key='delay_seconds', text='Задержка (секунд)', default='2'),
+            Switch(key='ignore_bots', text='Игнорировать ботов', default=True),
+            Switch(key='ignore_commands', text='Игнорировать команды (/start и т.д.)', default=True),
+            
+            Divider(text=''),
+            Text(text='⚠️ Не спамьте! Используйте с умом'),
+            Text(text='📌 Для случайного ответа разделяйте варианты через /')
+        ]
+        return setting
+    
+    def on_plugin_load(self):
+        log("AutoReplyPlugin loaded!")
+        self.replied_users = set()
+        return True
+    
+    def on_plugin_unload(self):
+        log("AutoReplyPlugin unloaded!")
+        self.replied_users = set()
+        return True
+    
+    def on_message_receive(self, account: int, message: any) -> HookResult:
+        """Хук для перехвата входящих сообщений"""
+        if not self.get_setting('enabled', False):
+            return HookResult()
+        
+        # Проверяем, что это не наше сообщение
+        if hasattr(message, 'out') and message.out:
+            return HookResult()
+        
+        # Проверяем peer_id
+        peer_id = getattr(message, 'peer_id', None)
+        if peer_id is None:
+            return HookResult()
+        
+        # Проверяем только личные чаты
+        if self.get_setting('only_private', True):
+            if peer_id < 0:  # Группы и каналы
+                return HookResult()
+        
+        # Игнорируем ботов
+        if self.get_setting('ignore_bots', True):
+            if hasattr(message, 'from_id') and message.from_id:
+                try:
+                    if int(message.from_id) < 0:
+                        return HookResult()
+                except:
+                    pass
+        
+        # Игнорируем команды
+        if self.get_setting('ignore_commands', True):
+            if hasattr(message, 'message') and message.message:
+                if message.message.startswith('/'):
+                    return HookResult()
+        
+        # Отвечаем только раз
+        if self.get_setting('reply_once', False):
+            user_id = getattr(message, 'from_id', None)
+            if user_id is not None:
+                if user_id in self.replied_users:
+                    return HookResult()
+                self.replied_users.add(user_id)
+        
+        # Получаем текст ответа
+        if self.get_setting('random_reply', False):
+            reply_list = self.get_setting('reply_list', 'Занят/Перезвоню позже/Напишу позже')
+            replies = [r.strip() for r in reply_list.split('/') if r.strip()]
+            if replies:
+                reply_text = random.choice(replies)
+            else:
+                reply_text = self.get_setting('reply_text', 'Я сейчас занят, отвечу позже!')
+        else:
+            reply_text = self.get_setting('reply_text', 'Я сейчас занят, отвечу позже!')
+        
+        # Задержка
+        if self.get_setting('delay_enabled', False):
+            delay = float(self.get_setting('delay_seconds', '2'))
+            def send_with_delay():
+                time.sleep(delay)
+                try:
+                    send_message({
+                        'peer': peer_id,
+                        'message': reply_text
+                    })
+                    log(f"Auto reply sent to {peer_id} with delay {delay}s")
+                except Exception as e:
+                    log(f"Error sending auto reply: {e}")
+            threading.Thread(target=send_with_delay, daemon=True).start()
+        else:
+            # Отправляем ответ сразу
+            try:
+                send_message({
+                    'peer': peer_id,
+                    'message': reply_text
+                })
+                log(f"Auto reply sent to {peer_id}")
+                BulletinHelper.show_success('✅ Отправлен автоответ')
+            except Exception as e:
+                log(f"Error sending auto reply: {e}")
+        
+        return HookResult()
